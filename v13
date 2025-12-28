@@ -1,0 +1,478 @@
+import threading
+import time
+import tkinter as tk
+import os
+import sys
+import json
+import re
+from tkinter import filedialog, messagebox
+
+# ==========================================
+# 1. ZABEZPIECZENIE BIBLIOTEK
+# ==========================================
+try:
+    import pygame
+except ImportError:
+    root = tk.Tk()
+    root.withdraw()
+    messagebox.showerror("BŁĄD KRYTYCZNY", "Brak biblioteki 'pygame'!\nOtwórz terminal i wpisz: pip install pygame")
+    sys.exit()
+
+# ==========================================
+# 2. KONFIGURACJA DESIGNU (MOTYW SUPREME DARK)
+# ==========================================
+APP_NAME = "TYTAN STUDIO v13.0 PRO"
+VS_COLORS = {
+    "bg_main":    "#1e1e1e",  # Główne tło
+    "bg_sec":     "#252526",  # Panele boczne
+    "bg_menu":    "#333333",  # Pasek menu
+    "bg_lines":   "#1e1e1e",  # Tło numerów linii
+    "accent":     "#007acc",  # Niebieski (Status Bar)
+    "accent_org": "#ce9178",  # Stringi ""
+    "accent_cmd": "#569cd6",  # Komendy
+    "accent_com": "#6a9955",  # Komentarze
+    "accent_sys": "#c586c0",  # Systemowe
+    "accent_warn": "#d16969", # Błędy
+    "text_norm":  "#d4d4d4",  # Tekst biały
+    "text_dim":   "#858585",  # Tekst szary
+    "terminal":   "#121212",  # Konsola
+    "btn_hover":  "#2a2d2e",  # Hover przycisków
+    "btn_active": "#005f9e",  # Kliknięcie
+    "tab_avail":  "#d036ff"   # Kolor statusu gdy TAB dostępny
+}
+
+SETTINGS = {"font_size": 13, "font_fam": "Consolas"}
+W = {} 
+LW, LH = 800, 600
+
+# ==========================================
+# 3. BAZA WIEDZY (TAB COMPLETION)
+# ==========================================
+CMDS = {
+    "/tytan": "/tytan-code/",
+    "v1.0": "v1.0-",
+    "set.win": "set.win(800/600)",
+    "cr.win": "cr.win(Nazwa)",
+    "print": "print(Tekst)_in-win.(Nazwa)",
+    "cr.ob": "cr.ob(trójkąt)_in-win.(Nazwa)",
+    "set.ob": "set.ob.(trójkąt).(x/y)_in-win.(Nazwa)",
+    "del.ob": "del.ob.(Nazwa)_in-win.(Nazwa)",
+    "cr.putton": "cr.putton(Przycisk)/(grey)_in-win.(Nazwa)",
+    "ob.putton": "ob.putton.(Przycisk).set.(x/y)_in-win.(Nazwa)",
+    "when.clk": "when.clk.putton(Przycisk)-close.window.(Nazwa)",
+    "add.open": "add.open.file.putton(Przycisk)_in-win.(Nazwa)",
+    "tekst.type": "tekst.type(ID)_in-win.(Nazwa)",
+    "set.tekst": "set.tekst.type_for.(ID)_in-win.(Nazwa)",
+    "wh.clk": "wh.clk.(space).do-next.scene.win(Nazwa)_in-win.(Nazwa)",
+    "loop": "loop(10)",
+    "set.title": "set.title(blue)_in-win.(Nazwa)"
+}
+
+# ==========================================
+# 4. SILNIK TYTAN (BACKEND)
+# ==========================================
+def run_engine_thread(code, mode, console_cb):
+    ctx = globals().copy(); ctx['W'] = W
+    ctx['print'] = lambda *a: console_cb(" ".join(map(str, a)) + "\n")
+
+    if mode == "PYTHON":
+        try: exec(code, ctx)
+        except Exception as e: console_cb(f"[PYTHON ERROR]: {e}\n")
+        return
+
+    # Tytan Parser
+    lines = code.split("\n")
+    if len(lines) > 0 and "/tytan-code/" not in lines[0] and mode == "TYTAN-CODE":
+         console_cb("[OSTRZEŻENIE]: Brak nagłówka /tytan-code/!\n")
+
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"): continue
+        if "print(" in line and "_in-win.(" not in line:
+            try: console_cb(f"[LOG]: {line.split('print(')[1].split(')')[0]}\n")
+            except: pass
+        parse_tytan(line, console_cb)
+
+def parse_tytan(l, log):
+    global LW, LH
+    try:
+        if "set.win(" in l: d=l.split("(")[1].split(")")[0].split("/"); LW, LH = int(d[0]), int(d[1])
+        elif "cr.win(" in l: 
+            n=l.split("(")[1].split(")")[0]
+            W[n] = {"bg":(230,230,230), "obj":[], "btn":[], "inp":{}, "txt":"", "run":True}
+            threading.Thread(target=pygame_loop, args=(n, LW, LH), daemon=True).start()
+            time.sleep(0.1); log(f"> OKNO UTWORZONE: {n}\n")
+        elif "_in-win.(" in l:
+            w = l.split("_in-win.(")[1].split(")")[0]
+            if w not in W: return
+            if "print(" in l: W[w]["txt"] = l.split("print(")[1].split(")")[0]
+            elif "set.title(" in l: c = l.split("title(")[1].split(")")[0]; W[w]["bg"] = {"green":(46,204,113),"grey":(149,165,166),"red":(231,76,60),"blue":(0,122,204),"dark":(30,30,30)}.get(c, (200,200,200))
+            elif "cr.ob(" in l: W[w]["obj"].append({"t":l.split("cr.ob(")[1].split(")")[0], "p":(LW//2, LH//2)})
+            elif "set.ob.(" in l: 
+                t = l.split("set.ob.(")[1].split(")")[0]; pos = l.split(".(")[2].split(")")[0].split("/")
+                for o in W[w]["obj"]: 
+                    if o["t"] == t: o["p"] = (int(pos[0]), int(pos[1]))
+            elif "cr.putton(" in l: 
+                n = l.split("putton(")[1].split(")")[0]; c = "grey"
+                if "/(" in l: c = l.split("/(")[1].split(")")[0]
+                W[w]["btn"].append({"n":n, "c":c, "p":(50,50), "a":None, "t":None, "r":None})
+            elif "ob.putton.(" in l:
+                n = l.split("putton.(")[1].split(")")[0]; pos = l.split("set.(")[1].split(")")[0].split("/")
+                for b in W[w]["btn"]: 
+                    if b["n"] == n: b["p"] = (int(pos[0]), int(pos[1]))
+            elif "when.clk.putton(" in l:
+                n = l.split("putton(")[1].split(")")[0]; act = l.split("-")[1]; tgt = act.split("(")[1].split(")")[0]
+                for b in W[w]["btn"]: 
+                    if b["n"] == n: b["a"]=act.split(".")[0]; b["t"]=tgt
+            elif "add.open.file.putton(" in l:
+                n = l.split("putton(")[1].split(")")[0]
+                for b in W[w]["btn"]: 
+                    if b["n"] == n: b["a"]="open_file"
+            elif "tekst.type(" in l:
+                i_n = l.split("tekst.type(")[1].split(")")[0]
+                W[w]["inp"][i_n] = {"v":"", "pw":False, "r":None}
+            elif "set.tekst.type_for.(" in l:
+                i_n = l.split("type_for.(")[1].split(")")[0]
+                if i_n in W[w]["inp"]: W[w]["inp"][i_n]["pw"]=True
+            elif "del.ob.(" in l:
+                t = l.split("del.ob.(")[1].split(")")[0]
+                W[w]["obj"] = [x for x in W[w]["obj"] if x["t"] != t]
+            elif "loop(" in l: log("> PĘTLA GRAFICZNA START.\n")
+    except Exception as e: log(f"[BŁĄD]: {e}\n")
+
+def pygame_loop(n, w, h):
+    pygame.init(); sc = pygame.display.set_mode((w, h)); pygame.display.set_caption(n); clk = pygame.time.Clock(); f = pygame.font.SysFont("Arial", 20)
+    cols = {"green":(46,204,113),"grey":(149,165,166),"red":(231,76,60),"blue":(0,122,204),"dark":(30,30,30)}
+    active_in = None
+    while n in W and W[n]["run"]:
+        d = W[n]; sc.fill(d["bg"])
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT: d["run"] = False
+            if e.type == pygame.MOUSEBUTTONDOWN:
+                mx, my = e.pos
+                for k, v in d["inp"].items(): 
+                    if v["r"].collidepoint(mx, my): active_in = k
+                for b in d["btn"]:
+                    if b["r"].collidepoint(mx, my):
+                        if b["a"] == "close": 
+                             if b["t"] in W: W[b["t"]]["run"]=False
+                        elif b["a"] == "open_file":
+                             if sys.platform=='win32': os.startfile(os.getcwd())
+                             else: os.system('open .')
+            if e.type == pygame.KEYDOWN and active_in:
+                if e.key == pygame.K_BACKSPACE: d["inp"][active_in]["v"] = d["inp"][active_in]["v"][:-1]
+                elif e.key == pygame.K_RETURN: active_in = None
+                else: d["inp"][active_in]["v"] += e.unicode
+
+        for o in d["obj"]: 
+            x,y=o["p"]
+            if o["t"]=="trójkąt": pygame.draw.polygon(sc, (0,0,0), [(x,y-40),(x-40,y+40),(x+40,y+40)])
+            else: pygame.draw.circle(sc, (50,50,50), (x,y), 30)
+        for b in d["btn"]:
+            b["r"] = pygame.Rect(b["p"][0], b["p"][1], 120, 40)
+            pygame.draw.rect(sc, (40,40,40), (b["p"][0]+3, b["p"][1]+3, 120, 40), border_radius=8)
+            pygame.draw.rect(sc, cols.get(b["c"],(100,100,100)), b["r"], border_radius=8)
+            sc.blit(f.render(b["n"],1,(255,255,255)), (b["p"][0]+15, b["p"][1]+10))
+        for i, (k,v) in enumerate(d["inp"].items()):
+            v["r"] = pygame.Rect(w//2-100, 100+(i*50), 200, 35)
+            c = (0,120,255) if active_in==k else (200,200,200)
+            pygame.draw.rect(sc, (255,255,255), v["r"]); pygame.draw.rect(sc, c, v["r"], 2)
+            val = "*"*len(v["v"]) if v["pw"] else v["v"]
+            sc.blit(f.render(val,1,(0,0,0)), (v["r"].x+5, v["r"].y+5))
+        if d["txt"]: sc.blit(f.render(d["txt"],1,(0,0,0)), (w//2-50, 50))
+        pygame.display.flip(); clk.tick(30)
+    pygame.quit()
+
+# ==========================================
+# 5. KOMPONENTY GUI (DESIGN SYSTEM)
+# ==========================================
+
+# --- A. CUSTOM BUTTON (Styl VS Code) ---
+class VSButton(tk.Frame):
+    def __init__(self, parent, text, icon, cmd, bg=VS_COLORS["bg_menu"], fg="white", font_size=9):
+        super().__init__(parent, bg=bg, cursor="hand2")
+        self.cmd = cmd
+        self.pack(side="left", padx=1, fill="y")
+        
+        # Etykieta z ikoną i tekstem
+        self.lbl = tk.Label(self, text=f"{icon}  {text}", bg=bg, fg=fg, font=("Segoe UI", font_size))
+        self.lbl.pack(padx=12, pady=6)
+        
+        # Bindowanie zdarzeń
+        for w in [self, self.lbl]:
+            w.bind("<Button-1>", lambda e: self.cmd())
+            w.bind("<Enter>", lambda e: self.configure_bg(VS_COLORS["btn_hover"]))
+            w.bind("<Leave>", lambda e: self.configure_bg(bg))
+
+    def configure_bg(self, color):
+        self.config(bg=color)
+        self.lbl.config(bg=color)
+
+# --- B. TOOL BUTTON (Przybornik) ---
+class ToolButton(tk.Button):
+    def __init__(self, parent, text, code, editor):
+        super().__init__(
+            parent, text=text, 
+            command=lambda: self.insert_code(editor, code),
+            bg=VS_COLORS["bg_sec"], fg="white", 
+            bd=0, anchor="w", padx=10, pady=5, 
+            cursor="hand2", font=("Segoe UI", 9)
+        )
+        self.pack(fill="x", pady=1)
+        self.bind("<Enter>", lambda e: self.config(bg=VS_COLORS["btn_hover"]))
+        self.bind("<Leave>", lambda e: self.config(bg=VS_COLORS["bg_sec"]))
+
+    def insert_code(self, editor, c):
+        editor.txt.insert("insert", c)
+        editor.highlight()
+
+# --- C. LICZNIK LINII ---
+class LineNumbers(tk.Canvas):
+    def __init__(self, *args, **kwargs):
+        tk.Canvas.__init__(self, *args, **kwargs)
+        self.text_widget = None
+
+    def attach(self, text_widget):
+        self.text_widget = text_widget
+
+    def redraw(self, *args):
+        self.delete("all")
+        i = self.text_widget.index("@0,0")
+        while True :
+            dline= self.text_widget.dlineinfo(i)
+            if dline is None: break
+            y = dline[1]
+            linenum = str(i).split(".")[0]
+            self.create_text(30, y, anchor="ne", text=linenum, fill=VS_COLORS["text_dim"], font=("Consolas", SETTINGS["font_size"]))
+            i = self.text_widget.index("%s+1line" % i)
+
+# ==========================================
+# 6. GŁÓWNY EDYTOR
+# ==========================================
+class EditorScreen(tk.Frame):
+    def __init__(self, parent, mode, code):
+        super().__init__(parent, bg=VS_COLORS["bg_main"])
+        self.mode = mode
+        self.pack(fill="both", expand=True)
+
+        # 1. TOP MENU (Z IKONAMI)
+        top = tk.Frame(self, bg=VS_COLORS["bg_menu"], height=40)
+        top.pack(side="top", fill="x")
+        VSButton(top, "URUCHOM", "▶", self.run)
+        VSButton(top, "ZAPISZ", "💾", self.save)
+        VSButton(top, "USTAWIENIA", "⚙", lambda: None)
+        VSButton(top, "MENU", "🏠", self.home)
+        tk.Label(top, text=f"PROJEKT: {mode}  ", bg=VS_COLORS["bg_menu"], fg=VS_COLORS["text_dim"]).pack(side="right")
+
+        # 2. GŁÓWNA RAMA
+        main = tk.Frame(self, bg=VS_COLORS["bg_main"])
+        main.pack(fill="both", expand=True)
+
+        # 3. TOOLBOX (PRAWY)
+        tb = tk.Frame(main, bg=VS_COLORS["bg_sec"], width=200)
+        tb.pack(side="right", fill="y")
+        tk.Label(tb, text="PRZYBORNIK", bg=VS_COLORS["bg_sec"], fg="white", font=("Segoe UI", 8, "bold"), pady=10).pack()
+
+        # >>> PRZYCISK START KOD <<<
+        if mode == "TYTAN-CODE":
+            tk.Label(tb, text="GENERATORY", bg=VS_COLORS["bg_sec"], fg=VS_COLORS["accent_org"], font=("Segoe UI", 7)).pack(anchor="w", padx=5)
+            ToolButton(tb, "🚀 GENERUJ START", "/tytan-code/\nv1.0-\nset.win(800/600)\ncr.win(App)\nset.title(dark)_in-win.(App)\n\nprint(Start...)_in-win.(App)\nloop(10)", self)
+            
+            tk.Label(tb, text="OBIEKTY", bg=VS_COLORS["bg_sec"], fg=VS_COLORS["text_dim"], font=("Segoe UI", 7), pady=5).pack(anchor="w", padx=5)
+            ToolButton(tb, "🔲 Okno", "cr.win(Nazwa)\n", self)
+            ToolButton(tb, "🔘 Przycisk", "cr.putton(OK)/(green)_in-win.(Nazwa)\n", self)
+            ToolButton(tb, "⌨ Wejście", "tekst.type(ID)_in-win.(Nazwa)\n", self)
+            ToolButton(tb, "🔄 Pętla", "loop(10)\n", self)
+        else:
+            ToolButton(tb, "Import Math", "import math\n", self)
+
+        # 4. OBSZAR TEKSTOWY + LICZNIK LINII
+        edit_area = tk.Frame(main, bg=VS_COLORS["bg_main"])
+        edit_area.pack(side="left", fill="both", expand=True)
+
+        self.ln = LineNumbers(edit_area, width=35, bg=VS_COLORS["bg_lines"], highlightthickness=0)
+        self.ln.pack(side="left", fill="y")
+
+        sc = tk.Scrollbar(edit_area)
+        sc.pack(side="right", fill="y")
+
+        self.txt = tk.Text(edit_area, font=(SETTINGS["font_fam"], SETTINGS["font_size"]), 
+                           bg=VS_COLORS["bg_main"], fg=VS_COLORS["text_norm"], 
+                           insertbackground="white", bd=0, padx=10, pady=10,
+                           yscrollcommand=sc.set)
+        self.txt.pack(side="left", fill="both", expand=True)
+        
+        sc.config(command=self.sync_scroll)
+        self.ln.attach(self.txt)
+
+        # 5. PODŚWIETLANIE SKŁADNI (TAGI)
+        self.txt.tag_configure("CMD", foreground=VS_COLORS["accent_cmd"])
+        self.txt.tag_configure("STR", foreground=VS_COLORS["accent_org"])
+        self.txt.tag_configure("COM", foreground=VS_COLORS["accent_com"])
+        self.txt.tag_configure("SYS", foreground=VS_COLORS["accent_sys"])
+
+        # BINDY (ZDARZENIA)
+        self.txt.bind("<KeyRelease>", self.on_change)
+        self.txt.bind("<Button-1>", self.on_change)
+        self.txt.bind("<MouseWheel>", self.on_mousewheel)
+        self.txt.bind("<Tab>", self.on_tab) # >>> TAB RESTORED <<<
+
+        # 6. TERMINAL
+        term = tk.Frame(self, bg=VS_COLORS["terminal"], height=140)
+        term.pack(side="bottom", fill="x")
+        th = tk.Frame(term, bg=VS_COLORS["bg_sec"], height=25)
+        th.pack(fill="x")
+        tk.Label(th, text="TERMINAL", fg="white", bg=VS_COLORS["bg_sec"], font=("Segoe UI", 8, "bold")).pack(side="left", padx=10)
+        
+        self.con = tk.Text(term, font=("Consolas", 10), bg=VS_COLORS["terminal"], fg="#cccccc", height=8, bd=0, padx=10, pady=5)
+        self.con.pack(fill="both", expand=True)
+
+        # 7. STATUS BAR
+        self.sb = tk.Frame(self, bg=VS_COLORS["accent"], height=25)
+        self.sb.pack(side="bottom", fill="x")
+        self.lbl_sb = tk.Label(self.sb, text="Gotowy", bg=VS_COLORS["accent"], fg="white", font=("Segoe UI", 9))
+        self.lbl_sb.pack(side="left", padx=10)
+
+        # Start logic
+        if code: 
+            self.txt.insert("1.0", code)
+            self.highlight()
+        elif mode == "TYTAN-CODE":
+            self.txt.insert("1.0", "# Kliknij 'GENERUJ START' w przyborniku!\n")
+            self.highlight()
+
+    # --- LOGIKA EDYTORA ---
+    def sync_scroll(self, *args):
+        self.txt.yview(*args)
+        self.ln.redraw()
+
+    def on_mousewheel(self, event):
+        self.txt.yview_scroll(int(-1*(event.delta/120)), "units")
+        self.ln.redraw()
+        return "break"
+
+    def on_change(self, event=None):
+        self.ln.redraw()
+        self.highlight()
+        
+        # TAB LOGIC CHECK
+        if self.mode == "TYTAN-CODE":
+            line = self.txt.get("insert linestart", "insert").strip()
+            self.sug = ""
+            for k, v in CMDS.items():
+                if k.startswith(line) and line: 
+                    self.sug = v[len(line):]
+                    break
+            if self.sug:
+                self.sb.config(bg=VS_COLORS["tab_avail"])
+                self.lbl_sb.config(bg=VS_COLORS["tab_avail"], text=f"TAB: {self.sug}")
+            else:
+                self.sb.config(bg=VS_COLORS["accent"])
+                self.lbl_sb.config(bg=VS_COLORS["accent"], text="Gotowy")
+
+    def on_tab(self, event):
+        if self.mode == "TYTAN-CODE" and hasattr(self, 'sug') and self.sug:
+            self.txt.insert("insert", self.sug)
+            self.highlight()
+            return "break"
+
+    def highlight(self):
+        for t in ["CMD", "STR", "COM", "SYS"]: self.txt.tag_remove(t, "1.0", "end")
+        text = self.txt.get("1.0", "end")
+        for m in re.finditer(r"#.*", text): self.txt.tag_add("COM", f"1.0+{m.start()}c", f"1.0+{m.end()}c")
+        for m in re.finditer(r"\(.*?\)", text): self.txt.tag_add("STR", f"1.0+{m.start()}c", f"1.0+{m.end()}c")
+        for m in re.finditer(r"(cr\.|set\.|print|ob\.|when\.|add\.|tekst\.|wh\.|loop|del\.|output|\$0)\w*", text): self.txt.tag_add("CMD", f"1.0+{m.start()}c", f"1.0+{m.end()}c")
+        for m in re.finditer(r"/tytan-code/|v\d\.\d-", text): self.txt.tag_add("SYS", f"1.0+{m.start()}c", f"1.0+{m.end()}c")
+
+    def run(self):
+        self.con.insert("end", "\n>> Kompilacja...\n")
+        threading.Thread(target=run_engine_thread, args=(self.txt.get("1.0", "end"), self.mode, self.log), daemon=True).start()
+
+    def log(self, t): self.con.insert("end", t); self.con.see("end")
+    def save(self):
+        f = filedialog.asksaveasfilename(defaultextension=".tc")
+        if f: open(f, "w").write(self.txt.get("1.0", "end"))
+    def home(self): self.destroy(); self.master.show_launcher()
+
+# ==========================================
+# 7. START MENU (LAUNCHER) - Z IKONAMI
+# ==========================================
+class BigButton(tk.Frame):
+    def __init__(self, parent, icon, title, desc, cmd):
+        super().__init__(parent, bg=VS_COLORS["bg_sec"], cursor="hand2", padx=15, pady=10)
+        self.pack(fill="x", pady=6)
+        
+        # IKONA (Wielka)
+        tk.Label(self, text=icon, font=("Segoe UI", 24), bg=VS_COLORS["bg_sec"], fg=VS_COLORS["accent"]).pack(side="left", padx=10)
+        
+        # TEKST
+        f = tk.Frame(self, bg=VS_COLORS["bg_sec"])
+        f.pack(side="left", fill="both")
+        tk.Label(f, text=title, font=("Segoe UI", 12, "bold"), bg=VS_COLORS["bg_sec"], fg="white", anchor="w").pack(fill="x")
+        tk.Label(f, text=desc, font=("Segoe UI", 9), bg=VS_COLORS["bg_sec"], fg=VS_COLORS["text_dim"], anchor="w").pack(fill="x")
+        
+        for w in [self, f] + f.winfo_children():
+            w.bind("<Button-1>", lambda e: cmd())
+            w.bind("<Enter>", lambda e: self.color(VS_COLORS["btn_hover"]))
+            w.bind("<Leave>", lambda e: self.color(VS_COLORS["bg_sec"]))
+
+    def color(self, c):
+        self.config(bg=c)
+        for w in self.winfo_children(): 
+            w.config(bg=c)
+            if isinstance(w, tk.Frame):
+                for child in w.winfo_children(): child.config(bg=c)
+
+class Launcher(tk.Frame):
+    def __init__(self, parent, start_cb):
+        super().__init__(parent, bg=VS_COLORS["bg_main"])
+        self.pack(fill="both", expand=True)
+
+        # LEWY PANEL (Ostatnie)
+        left = tk.Frame(self, bg=VS_COLORS["bg_menu"], width=300)
+        left.pack(side="left", fill="y", padx=30, pady=30)
+        tk.Label(left, text="Ostatnie Pliki", font=("Segoe UI", 18), fg="white", bg=VS_COLORS["bg_menu"], anchor="w").pack(fill="x", pady=10)
+        try:
+            for f in json.load(open("recent.json")):
+                tk.Button(left, text=f"📄 {os.path.basename(f)}", command=lambda p=f: start_cb("TYTAN-CODE", open(p).read()), bg=VS_COLORS["bg_menu"], fg="#aaa", bd=0, anchor="w", cursor="hand2").pack(fill="x", pady=2)
+        except: tk.Label(left, text="Brak historii", fg="#555", bg=VS_COLORS["bg_menu"]).pack()
+
+        # PRAWY PANEL (Akcje)
+        right = tk.Frame(self, bg=VS_COLORS["bg_main"])
+        right.pack(side="right", fill="both", expand=True, padx=60, pady=60)
+        
+        tk.Label(right, text="Witaj w Tytan Studio", font=("Segoe UI", 26, "bold"), fg="white", bg=VS_COLORS["bg_main"]).pack(anchor="w", pady=(0, 20))
+        
+        # --- TU SĄ IKONY, O KTÓRE PROSIŁEŚ ---
+        BigButton(right, "📄", "Nowy Projekt", "Rozpocznij aplikację w Tytan-Code", lambda: start_cb("TYTAN-CODE"))
+        BigButton(right, "🐍", "Tryb Python", "Edytor skryptów i konsola", lambda: start_cb("PYTHON"))
+        BigButton(right, "📂", "Otwórz Projekt", "Wybierz plik .tc z dysku", self.open_f)
+
+    def open_f(self):
+        f = filedialog.askopenfilename()
+        # Poprawione wywołanie callbacku
+        if f: 
+            json.dump([f], open("recent.json","w"))
+            self.master.show_editor("TYTAN-CODE", open(f).read()) # Używamy master
+
+# ==========================================
+# 8. APP START
+# ==========================================
+class MainApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_NAME)
+        self.geometry("1100x750")
+        self.configure(bg=VS_COLORS["bg_main"])
+        self.show_launcher()
+
+    def show_launcher(self):
+        if hasattr(self, 'editor'): self.editor.destroy()
+        self.launcher = Launcher(self, self.show_editor)
+    
+    def show_editor(self, mode, code=None):
+        if hasattr(self, 'launcher'): self.launcher.destroy()
+        self.editor = EditorScreen(self, mode, code)
+
+if __name__ == "__main__":
+    MainApp().mainloop()
